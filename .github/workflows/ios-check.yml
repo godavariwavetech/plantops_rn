@@ -1,0 +1,52 @@
+name: iOS check
+
+# Builds for the simulator, opens the app and takes a screenshot. Needs no Apple account.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['ios/**', 'src/**', 'App.js', 'index.js', 'package-lock.json', '.github/workflows/ios-check.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+      - run: npm ci
+      - name: Install pods
+        run: bundle exec pod install --project-directory=ios
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild -workspace ios/PlantOps.xcworkspace -scheme PlantOps -configuration Release \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build | tee xcodebuild.log | grep -E "error:|\*\* BUILD" || { tail -80 xcodebuild.log; exit 1; }
+      - name: Launch and screenshot
+        run: |
+          DEVICE=$(xcrun simctl list devices available | grep -m1 -E "^ +iPhone" | grep -oE "[0-9A-F-]{36}")
+          xcrun simctl boot "$DEVICE"
+          xcrun simctl bootstatus "$DEVICE" -b
+          xcrun simctl install "$DEVICE" build/Build/Products/Release-iphonesimulator/PlantOps.app
+          PID=$(xcrun simctl launch "$DEVICE" com.plantops | awk '{print $2}')
+          sleep 25
+          xcrun simctl io "$DEVICE" screenshot launch.png
+          kill -0 "$PID" || { echo "The app closed after launch"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-check
+          path: |
+            launch.png
+            xcodebuild.log
